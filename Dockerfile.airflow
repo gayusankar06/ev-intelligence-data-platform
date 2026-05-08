@@ -1,0 +1,28 @@
+FROM apache/airflow:2.7.1-python3.10
+
+USER root
+
+# Install OpenJDK-11, Spark, and build dependencies for sasl/PyHive
+RUN apt-get update && \
+    apt-get install -y openjdk-11-jdk ant gcc g++ build-essential libsasl2-dev curl tar && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Set JAVA_HOME and Spark home
+ENV JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64/
+ENV SPARK_VERSION=3.5.0
+ENV HADOOP_VERSION=3.2
+ENV SPARK_HOME=/opt/spark
+ENV PATH=$PATH:$SPARK_HOME/bin
+
+RUN curl -fsSL https://archive.apache.org/dist/spark/spark-${SPARK_VERSION}/spark-${SPARK_VERSION}-bin-hadoop${HADOOP_VERSION}.tgz \
+    -o /tmp/spark.tgz && \
+    tar -xzf /tmp/spark.tgz -C /opt && \
+    mv /opt/spark-${SPARK_VERSION}-bin-hadoop${HADOOP_VERSION} /opt/spark && \
+    rm /tmp/spark.tgz
+
+USER airflow
+
+COPY requirements.txt /requirements.txt
+RUN pip install --no-cache-dir "apache-airflow==2.7.1" \
+    --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.7.1/constraints-3.10.txt" \
+    -r /requirements.txt

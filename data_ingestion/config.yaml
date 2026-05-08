@@ -1,0 +1,21 @@
+# Data Ingestion Configuration
+
+youtube:
+  keywords:
+    - "Tesla Model 3 review"
+    - "Nissan Leaf range test"
+    - "Electric vehicle charging"
+    - "Ford F-150 Lightning review"
+    - "Lucid Air efficiency"
+    - "EV battery degradation"
+  region_code: "US"
+  language: "en"
+  max_results_per_page: 50
+  batch_write_size: 5000
+  checkpoint_file: "/opt/airflow/data_ingestion/raw/youtube_sentiment/checkpoint.json"
+
+ev_population:
+  endpoint: "https://data.wa.gov/resource/f6w7-q2d2.json"
+  pagination_limit: 50000
+  batch_write_size: 50000
+  checkpoint_file: "/opt/airflow/data_ingestion/raw/ev_population/checkpoint.json"

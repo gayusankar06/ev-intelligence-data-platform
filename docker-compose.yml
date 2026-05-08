@@ -1,0 +1,207 @@
+x-airflow-common:
+  &airflow-common
+  build:
+    context: .
+    dockerfile: Dockerfile.airflow
+  environment:
+    &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres/airflow
+    AIRFLOW__CORE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: ''
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'false'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW_CONN_SPARK_DEFAULT: '{"conn_type": "spark", "host": "spark://spark-master", "port": 7077}'
+    AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT: '300'
+    AIRFLOW__WEBSERVER__WEB_SERVER_WORKER_TIMEOUT: '300'
+  env_file:
+    - ./data_ingestion/.env
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./data_ingestion:/opt/airflow/data_ingestion
+    - ./pipelines:/opt/airflow/pipelines
+    - ./warehouse:/opt/airflow/warehouse
+    - ./spark_jobs:/opt/airflow/spark_jobs
+    - ./data_quality:/opt/airflow/data_quality
+  depends_on:
+    airflow-postgres:
+      condition: service_healthy
+
+services:
+  # === HADOOP HDFS ===
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode1
+    restart: always
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    volumes:
+      - namenode_data:/hadoop/dfs/name
+    environment:
+      - CLUSTER_NAME=ev_cluster
+    env_file:
+      - ./hadoop.env
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode1
+    restart: always
+    depends_on:
+      - namenode
+    volumes:
+      - datanode_data:/hadoop/dfs/data
+    env_file:
+      - ./hadoop.env
+
+  # === HIVE ===
+  hive-postgres:
+    image: bde2020/hive-metastore-postgresql:2.3.0
+    container_name: hive-postgres
+    restart: always
+    environment:
+      - POSTGRES_USER=hive
+      - POSTGRES_PASSWORD=hive
+      - POSTGRES_DB=metastore
+    volumes:
+      - hive_postgres_data:/var/lib/postgresql/data
+
+  hive-metastore:
+    image: bde2020/hive:2.3.2-postgresql-metastore
+    container_name: hive-metastore
+    restart: always
+    env_file:
+      - ./hadoop.env
+    volumes:
+      - ./hive-site.xml:/opt/hive/conf/hive-site.xml:ro
+    command: /opt/hive/bin/hive --service metastore
+    depends_on:
+      - namenode
+      - datanode
+      - hive-postgres
+    ports:
+      - "9083:9083"
+
+  hive-server:
+    image: bde2020/hive:2.3.2-postgresql-metastore
+    container_name: hive-server
+    restart: always
+    env_file:
+      - ./hadoop.env
+    volumes:
+      - ./hive-site.xml:/opt/hive/conf/hive-site.xml:ro
+      - ./warehouse:/warehouse:ro
+    environment:
+      HIVE_SITE_CONF_hive_server2_enable_doAs: "false"
+    command: /opt/hive/bin/hive --service hiveserver2
+    depends_on:
+      - hive-metastore
+    ports:
+      - "10000:10000"
+      - "10002:10002"
+
+  # === SPARK ===
+  spark-master:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: spark_master
+    environment:
+      - SPARK_MODE=master
+      - SPARK_RPC_AUTHENTICATION_ENABLED=no
+      - SPARK_RPC_ENCRYPTION_ENABLED=no
+      - SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED=no
+      - SPARK_SSL_ENABLED=no
+    ports:
+      - "8082:8080"
+      - "7077:7077"
+    volumes:
+      - ./spark_jobs:/opt/bitnami/spark/spark_jobs
+      - ./pipelines:/opt/bitnami/spark/pipelines
+      - ./warehouse:/opt/bitnami/spark/warehouse
+      - ./data_quality:/opt/bitnami/spark/data_quality
+      - ./data_ingestion:/opt/bitnami/spark/data_ingestion
+
+  spark-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: spark-worker1
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_WORKER_MEMORY=2G
+      - SPARK_WORKER_CORES=2
+      - SPARK_RPC_AUTHENTICATION_ENABLED=no
+      - SPARK_RPC_ENCRYPTION_ENABLED=no
+      - SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED=no
+      - SPARK_SSL_ENABLED=no
+    depends_on:
+      - spark-master
+    volumes:
+      - ./spark_jobs:/opt/bitnami/spark/spark_jobs
+      - ./pipelines:/opt/bitnami/spark/pipelines
+      - ./warehouse:/opt/bitnami/spark/warehouse
+      - ./data_quality:/opt/bitnami/spark/data_quality
+      - ./data_ingestion:/opt/bitnami/spark/data_ingestion
+
+  # === AIRFLOW ===
+  airflow-postgres:
+    image: postgres:13
+    container_name: airflow-postgres
+    environment:
+      - POSTGRES_USER=airflow
+      - POSTGRES_PASSWORD=airflow
+      - POSTGRES_DB=airflow
+    volumes:
+      - airflow_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 5
+
+  airflow-init:
+    <<: *airflow-common
+    container_name: airflow-init
+    command: bash -c "airflow db init && airflow users create --username admin --firstname Admin --lastname User --role Admin --email admin@example.com --password admin"
+    environment:
+      <<: *airflow-common-env
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: airflow-webserver
+    command: webserver
+    ports:
+      - "8081:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: airflow-scheduler
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  # === STREAMLIT ===
+  streamlit:
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    container_name: streamlit_
+    entrypoint: []
+    command: ["streamlit", "run", "/opt/airflow/dashboard/streamlit_app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./dashboard:/opt/airflow/dashboard
+    depends_on:
+      - hive-server
+
+volumes:
+  namenode_data:
+  datanode_data:
+  hive_postgres_data:
+  airflow_postgres_data:

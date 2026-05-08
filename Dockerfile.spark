@@ -1,0 +1,9 @@
+FROM bitnamilegacy/spark:3.5.0
+
+USER root
+
+# Install missing Python dependencies
+COPY spark-requirements.txt /tmp/spark-requirements.txt
+RUN pip install --no-cache-dir -r /tmp/spark-requirements.txt
+
+USER 1001
